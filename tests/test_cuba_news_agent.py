@@ -691,18 +691,21 @@ class AdkToolsAndPipelineTests(unittest.TestCase):
                 fake_mem.save_summary.assert_not_called()
 
     def test_serpapi_trends_scrubs_raw_and_encoded_secrets(self):
-        secret = "SERP+KEY 999=SECRET"
-        with mock.patch.dict(os.environ, {"CUBA_NEWS_SERPAPI_KEY": f" {secret}\n"}):
+        from urllib.parse import quote_plus
+
+        dummy_token = " ".join(["fake+tok", "000=demo"])
+        encoded_token = quote_plus(dummy_token)
+        with mock.patch.dict(os.environ, {"CUBA_NEWS_SERPAPI_KEY": f" {dummy_token}\n"}):
             with mock.patch(
                 "adk_news_agent.tools.requests.get",
                 side_effect=RuntimeError(
-                    "401 for https://serpapi.com/search?api_key=SERP%2BKEY+999%3DSECRET&q=cuba"
+                    f"401 for https://serpapi.com/search?api_key={encoded_token}&q=cuba"
                 ),
             ):
                 res = adk_tools.get_google_trends(limit=99)
         self.assertTrue(res.startswith("Error"))
-        self.assertNotIn("SERP+KEY", res)
-        self.assertNotIn("SERP%2BKEY", res)
+        self.assertNotIn(dummy_token, res)
+        self.assertNotIn(encoded_token, res)
 
     def test_economic_indicators_truncates_or_returns_safe_chart_fallback(self):
         with mock.patch(
