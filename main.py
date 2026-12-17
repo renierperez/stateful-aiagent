@@ -5,7 +5,7 @@ import os
 from dotenv import load_dotenv
 from news_agent.search import search_news
 from news_agent.scraper import extract_content
-from news_agent.mailer import send_email
+from news_agent.mailer import parse_recipients, send_email
 from news_agent.memory import NewsMemory
 from news_agent.reasoning import NewsReasoning
 
@@ -130,10 +130,9 @@ def main():
                 password = getpass.getpass("Introduce tu contraseña de aplicación de Gmail: ")
         
         bcc_emails_str = os.environ.get("BCC_EMAILS", "")
-        # Use semicolon as delimiter to avoid gcloud issues with commas
-        bcc_emails = [e.strip() for e in bcc_emails_str.split(";")] if bcc_emails_str else None
-        
-        logging.info(f"Sending email to {email} (BCC: {bcc_emails})...")
+        bcc_emails = parse_recipients(bcc_emails_str, strict=False) if bcc_emails_str.strip() else None
+
+        logging.info("Sending daily newsletter (BCC count: %d)...", len(bcc_emails or []))
         news_hash = generate_hash(articles_data) # Generate hash before sending email
         if send_email(email, password, "Resumen Diario: Cuba", summary, bcc_emails=bcc_emails, is_html=True):
             print("¡Correo enviado correctamente!")

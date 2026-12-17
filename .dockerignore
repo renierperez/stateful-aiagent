@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pem
+*credentials*.json
+.DS_Store
+tests/
+images/
+agent_output.txt
+agent_output_combined.txt
+cloudbuild*.yaml

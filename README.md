@@ -1,139 +1,109 @@
 # Stateful AI Agent for News on Google Cloud Platform
 
-This project implements a stateful autonomous agent that automates the process of finding, summarizing, and delivering news. It uses a **Brain-Memory-Action** architecture on Google Cloud Platform.
+This project implements a stateful autonomous agent that finds, summarizes, and delivers daily Cuba news. It uses a **Brain-Memory-Action** architecture on Google Cloud Platform powered by the **Google Agent Development Kit (ADK)** and **Vertex AI**.
 
-![High-Level Architecture](images/architecture_adk.png)
+```mermaid
+flowchart LR
+    Scheduler["Cloud Scheduler (Daily 08:00 America/Santiago)"] --> Job["Cloud Run Job: cuba-news-adk-job (Python 3.12, 1Gi, maxRetries=0)"]
+    Job --> ADK["ADK LlmAgent (Vertex AI ADC: gemini-4-hydrogen @ global)"]
+    ADK --> Grounding["Grounding with Google Search (+ DuckDuckGo fallback)"]
+    ADK --> Scraper["SSRF-Safe Scraper (DNS-pinned, 2 MiB cap)"]
+    ADK --> Trends["SerpApi Google Trends (CUBA_NEWS_SERPAPI_KEY)"]
+    ADK --> Mailer["Gmail SMTP SSL:465 (AUTH PLAIN, Fail-Closed Override)"]
+    ADK --> Firestore["Firestore: news_agent_memory + 768d gemini-embedding-001"]
+    Secrets["Secret Manager (GMAIL_PASSWORD, CUBA_NEWS_SERPAPI_KEY)"] -.-> Job
+```
 
 ## Architecture
 
--   **Brain:** Vertex AI (Gemini 2.5 Pro) with Google Search Grounding for reasoning and content generation.
--   **Memory:** Cloud Firestore with Vector Search for semantic deduplication and persistence.
--   **Action:** Cloud Run Jobs for serverless, scheduled execution.
--   **ADK Refactoring:** The agent has been refactored using the Google Agent Development Kit (ADK) for better modularity and tool-calling capabilities.
--   **Security:** Secret Manager for secure credential management.
+- **Brain:** Vertex AI (**`gemini-4-hydrogen`** on `global`, configurable via `MODEL_NAME` and `GOOGLE_CLOUD_LOCATION`) with **Grounding with Google Search** via `google-adk` and `google-genai`.
+- **Memory:** Cloud Firestore (Native Mode) storing daily summaries in `news_agent_memory` and **768-dimension topic embeddings** (`gemini-embedding-001`, `output_dimensionality=768`, configurable via `EMBEDDING_MODEL_NAME`) in `news_agent_memory_topics`. The ADK agent deduplicates against recent summary history (`get_past_summaries`) and writes atomic summary+embedding batches (`save_summary`); the legacy `main.py` pipeline also runs KNN cosine vector search (`find_similar_topics`).
+- **Trends:** SerpApi Google Trends (`CUBA_NEWS_SERPAPI_KEY`).
+- **Action:** Cloud Run Jobs (`1Gi` RAM, `--max-retries 0`, `600s` timeout, non-zero exit on delivery/persistence failure) triggered daily by Cloud Scheduler (`0 8 * * *`, `America/Santiago`).
+- **Security:** Secret Manager for `GMAIL_PASSWORD` and `CUBA_NEWS_SERPAPI_KEY`, Vertex AI ADC via the Cloud Run Service Account (no static `GOOGLE_API_KEY` required), DNS-pinned SSRF-safe scraping, LLM-isolated recipient configuration, and fail-closed `TEST_RECIPIENT_OVERRIDE`.
 
-## Deployment Guide for GCP Architects
-
-Follow these steps to deploy the agent in your Google Cloud Project.
+## Deployment Guide
 
 ### Prerequisites
 
-1.  Google Cloud Project with billing enabled.
-2.  gcloud CLI installed and authenticated.
-3.  Enable necessary APIs:
-    ```bash
-    gcloud services enable run.googleapis.com cloudbuild.googleapis.com firestore.googleapis.com aiplatform.googleapis.com secretmanager.googleapis.com cloudscheduler.googleapis.com
-    ```
+1. Google Cloud Project with billing enabled and `gcloud` CLI authenticated.
+2. Enable APIs:
+   ```bash
+   gcloud services enable \
+     run.googleapis.com \
+     cloudbuild.googleapis.com \
+     artifactregistry.googleapis.com \
+     firestore.googleapis.com \
+     aiplatform.googleapis.com \
+     secretmanager.googleapis.com \
+     cloudscheduler.googleapis.com
+   ```
+3. Create the Artifact Registry repository (if not already present):
+   ```bash
+   gcloud artifacts repositories create cuba-news \
+     --repository-format=docker \
+     --location=us-central1
+   ```
+4. Grant the Cloud Run runtime Service Account (`<PROJECT_NUMBER>-compute@developer.gserviceaccount.com`):
+   - `roles/aiplatform.user`
+   - `roles/datastore.user`
+   - `roles/secretmanager.secretAccessor`
+   - `roles/run.invoker` (for Cloud Scheduler)
 
-### 1. Setup Firestore
-
-Enable Firestore in Native mode and create a vector index for semantic search:
+### 1. Setup Firestore Vector Index (768 dimensions)
 
 ```bash
 gcloud firestore indexes composite create \
---collection-group=news_agent_memory_topics \
---query-scope=COLLECTION \
---field-config=vector-config='{"dimension":"768","flat": "{}"}',field-path=embedding
+  --collection-group=news_agent_memory_topics \
+  --query-scope=COLLECTION \
+  --field-config=vector-config='{"dimension":"768","flat": "{}"}',field-path=embedding
 ```
 
 ### 2. Setup Secrets
 
-Store sensitive credentials securely in Secret Manager. Replace placeholders with your actual values.
-
 ```bash
-# Google API Key (if using AI Studio, otherwise optional for Vertex AI)
-echo -n "YOUR_API_KEY" | gcloud secrets create GOOGLE_API_KEY --data-file=- --replication-policy="user-managed" --locations="us-central1"
-
-# Gmail App Password
-echo -n "YOUR_GMAIL_APP_PASSWORD" | gcloud secrets create GMAIL_PASSWORD --data-file=- --replication-policy="user-managed" --locations="us-central1"
-
-# Grant access to Cloud Run service account
-PROJECT_NUMBER=$(gcloud projects describe $(gcloud config get-value project) --format="value(projectNumber)")
-SERVICE_ACCOUNT="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
-
-gcloud secrets add-iam-policy-binding GOOGLE_API_KEY --member="serviceAccount:${SERVICE_ACCOUNT}" --role="roles/secretmanager.secretAccessor"
-gcloud secrets add-iam-policy-binding GMAIL_PASSWORD --member="serviceAccount:${SERVICE_ACCOUNT}" --role="roles/secretmanager.secretAccessor"
+printf '%s' "YOUR_GMAIL_APP_PASSWORD" | gcloud secrets create GMAIL_PASSWORD --data-file=-
+printf '%s' "YOUR_SERPAPI_KEY" | gcloud secrets create CUBA_NEWS_SERPAPI_KEY --data-file=-
 ```
 
-### 3. Build and Deploy
-
-Build the container image and deploy the Cloud Run Job.
+### 3. Build and Deploy ADK Agent
 
 ```bash
-# Define variables
-PROJECT_ID=$(gcloud config get-value project)
-REGION="us-central1"
-IMAGE_NAME="news-agent"
-REPO_NAME="news-agent-repo" # Create this repo in Artifact Registry if it doesn't exist
-
-# Create Artifact Registry repo (if needed)
-gcloud artifacts repositories create ${REPO_NAME} --repository-format=docker --location=${REGION}
-
-# Build and Push
-gcloud builds submit --tag ${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${IMAGE_NAME}:latest .
-
-# Deploy Job
-gcloud run jobs create news-agent-job \
---image ${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${IMAGE_NAME}:latest \
---region ${REGION} \
---set-env-vars="NON_INTERACTIVE=true,GMAIL_USER=your-email@gmail.com,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},BCC_EMAILS=other-email@example.com;another@example.com" \
---set-secrets="GOOGLE_API_KEY=GOOGLE_API_KEY:latest,GMAIL_PASSWORD=GMAIL_PASSWORD:latest" \
---task-timeout=1800
+chmod +x deploy_adk.sh
+GOOGLE_CLOUD_PROJECT=<PROJECT_ID> \
+  GMAIL_USER="sender@example.com" \
+  BCC_EMAILS="reader1@example.com;reader2@example.com" \
+  ./deploy_adk.sh
 ```
+
+`deploy_adk.sh` builds `Dockerfile.adk` (`python:3.12-slim`, non-root user) with Cloud Build, pushes `:latest` and immutable `:<git-sha>`, and deploys `:<git-sha>` to `cuba-news-adk-job` with Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=TRUE`, `MODEL_NAME=gemini-4-hydrogen`, `EMBEDDING_MODEL_NAME=gemini-embedding-001`, `GOOGLE_CLOUD_LOCATION=global`, `1Gi` RAM, `--max-retries 0`).
 
 ### 4. Schedule Execution
 
-Create a Cloud Scheduler job to trigger the agent daily.
-
-```bash
-gcloud scheduler jobs create http news-agent-scheduler \
---location=${REGION} \
---schedule="0 8 * * *" \
---time-zone="America/Santiago" \
---uri="https://${REGION}-run.googleapis.com/v1/projects/${PROJECT_ID}/locations/${REGION}/jobs/news-agent-job:run" \
---http-method=POST \
---oauth-service-account-email=${SERVICE_ACCOUNT}
-```
-
-## ADK Agent Deployment (New)
-
-The project now includes an improved version of the agent using the Google Agent Development Kit (ADK).
-
-### 1. Build and Deploy ADK Agent
-
-Use the provided script to build and deploy the ADK agent. This script handles the Docker build, push, and Cloud Run Job creation/update.
-
-```bash
-# Make the script executable
-chmod +x deploy_adk.sh
-
-# Run the deployment script
-./deploy_adk.sh
-```
-
-The script will automatically set up the necessary environment variables and secrets for the ADK agent.
-
-### 2. Schedule ADK Agent
-
-Create a Cloud Scheduler job for the ADK agent:
-
 ```bash
 gcloud scheduler jobs create http cuba-news-adk-scheduler \
---location=us-central1 \
---schedule="0 8 * * *" \
---time-zone="America/Santiago" \
---uri="https://us-central1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/YOUR_PROJECT_ID/jobs/cuba-news-adk-job:run" \
---http-method=POST \
---oauth-service-account-email=${SERVICE_ACCOUNT}
+  --location=us-central1 \
+  --schedule="0 8 * * *" \
+  --time-zone="America/Santiago" \
+  --uri="https://us-central1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/<PROJECT_ID>/jobs/cuba-news-adk-job:run" \
+  --http-method=POST \
+  --oauth-service-account-email="<PROJECT_NUMBER>-compute@developer.gserviceaccount.com"
 ```
 
-## Features
+## Testing & Verification
 
--   **Google Trends Integration**: Uses `pytrends` with a fallback to BigQuery for stable, real-time trending topics.
--   **Context Engineering**: Optimized prompts using ADK best practices for consistent persona and tone.
--   **Dynamic Email Layout**: Professional journalist persona with Editor's Notes, Top 5 News (with links), and Economic Indicators.
--   **Automated Deployment**: Includes a script for easy deployment and updates on GCP.
+### Safe Live Dry-Run (Single Test Recipient, No Firestore Mutation)
 
-## Development
+```bash
+gcloud run jobs execute cuba-news-adk-job \
+  --region=us-central1 \
+  --project=<PROJECT_ID> \
+  --update-env-vars="^|^TEST_RECIPIENT_OVERRIDE=you@example.com|SKIP_MEMORY_WRITE=true" \
+  --wait
+```
 
-This project was developed using **Vibe Coding** with [Antigravity](https://antigravity.google/), demonstrating rapid prototyping and deployment of complex AI agents on GCP.
+### Unit Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```

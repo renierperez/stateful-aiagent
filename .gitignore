@@ -1,5 +1,12 @@
 .env
+.env.*
 .venv/
+venv/
 __pycache__/
 *.pyc
+*.pem
+*credentials*.json
 .DS_Store
+agent_output.txt
+agent_output_combined.txt
+cloudbuild*.yaml
