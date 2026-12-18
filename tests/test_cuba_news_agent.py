@@ -576,6 +576,62 @@ class MemoryTests(unittest.TestCase):
                 0.2,
             )
 
+    def test_memory_defaults_embedding_location_to_regional_when_llm_is_global(self):
+        fake_client = mock.MagicMock()
+        fake_db = mock.MagicMock()
+
+        # 1. GOOGLE_CLOUD_LOCATION=global without EMBEDDING_LOCATION must fall back to regional us-central1
+        env_global = {
+            "GOOGLE_GENAI_USE_VERTEXAI": "TRUE",
+            "GOOGLE_CLOUD_PROJECT": "proj-1",
+            "GOOGLE_CLOUD_LOCATION": "global",
+        }
+        with (
+            mock.patch.dict(os.environ, env_global, clear=True),
+            mock.patch(
+                "news_agent.memory.create_genai_client",
+                return_value=(fake_client, True, "proj-1", "us-central1"),
+            ) as create_mock,
+            mock.patch("news_agent.memory.firestore.Client", return_value=fake_db),
+        ):
+            memory_mod.NewsMemory()
+            self.assertEqual(create_mock.call_args.kwargs["location"], "us-central1")
+
+        # 2. Explicit EMBEDDING_LOCATION overrides default
+        env_explicit = {
+            "GOOGLE_GENAI_USE_VERTEXAI": "TRUE",
+            "GOOGLE_CLOUD_PROJECT": "proj-1",
+            "GOOGLE_CLOUD_LOCATION": "global",
+            "EMBEDDING_LOCATION": "europe-west1",
+        }
+        with (
+            mock.patch.dict(os.environ, env_explicit, clear=True),
+            mock.patch(
+                "news_agent.memory.create_genai_client",
+                return_value=(fake_client, True, "proj-1", "europe-west1"),
+            ) as create_mock,
+            mock.patch("news_agent.memory.firestore.Client", return_value=fake_db),
+        ):
+            memory_mod.NewsMemory()
+            self.assertEqual(create_mock.call_args.kwargs["location"], "europe-west1")
+
+        # 3. Non-global GOOGLE_CLOUD_LOCATION is preserved when EMBEDDING_LOCATION is unset
+        env_regional = {
+            "GOOGLE_GENAI_USE_VERTEXAI": "TRUE",
+            "GOOGLE_CLOUD_PROJECT": "proj-1",
+            "GOOGLE_CLOUD_LOCATION": "us-east1",
+        }
+        with (
+            mock.patch.dict(os.environ, env_regional, clear=True),
+            mock.patch(
+                "news_agent.memory.create_genai_client",
+                return_value=(fake_client, True, "proj-1", "us-east1"),
+            ) as create_mock,
+            mock.patch("news_agent.memory.firestore.Client", return_value=fake_db),
+        ):
+            memory_mod.NewsMemory()
+            self.assertEqual(create_mock.call_args.kwargs["location"], "us-east1")
+
 
 class AdkToolsAndPipelineTests(unittest.TestCase):
     def setUp(self):

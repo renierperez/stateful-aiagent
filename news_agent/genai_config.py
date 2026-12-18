@@ -7,6 +7,7 @@ DEFAULT_MODEL_NAME = "gemini-4-hydrogen"
 DEFAULT_EMBEDDING_MODEL_NAME = "gemini-embedding-001"
 DEFAULT_EMBEDDING_DIM = 768
 DEFAULT_LOCATION = "global"
+DEFAULT_EMBEDDING_LOCATION = "us-central1"
 
 _TRUTHY = {"true", "1", "yes", "on"}
 _FALSY = {"false", "0", "no", "off"}
@@ -44,6 +45,18 @@ def resolve_embedding_model_name(explicit_model: Optional[str] = None) -> str:
         if cleaned:
             return cleaned
     return DEFAULT_EMBEDDING_MODEL_NAME
+
+
+def resolve_embedding_location(explicit_location: Optional[str] = None) -> str:
+    """Resolves a Vertex AI location suitable for embedContent (regional fallback when LLM uses global)."""
+    for candidate in (explicit_location, os.environ.get("EMBEDDING_LOCATION")):
+        cleaned = (candidate or "").strip()
+        if cleaned:
+            return cleaned
+    llm_location = (os.environ.get("GOOGLE_CLOUD_LOCATION") or "").strip()
+    if llm_location and llm_location.lower() != "global":
+        return llm_location
+    return DEFAULT_EMBEDDING_LOCATION
 
 
 def resolve_genai_mode(

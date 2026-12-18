@@ -11,6 +11,7 @@ from google.cloud.firestore_v1.vector import Vector
 from news_agent.genai_config import (
     DEFAULT_EMBEDDING_DIM,
     create_genai_client,
+    resolve_embedding_location,
     resolve_embedding_model_name,
 )
 
@@ -29,11 +30,7 @@ class NewsMemory:
         self.embedding_model = resolve_embedding_model_name(embedding_model)
         self.embedding_dim = embedding_dim
 
-        embedding_location = (
-            location
-            or os.environ.get("EMBEDDING_LOCATION")
-            or os.environ.get("GOOGLE_CLOUD_LOCATION")
-        )
+        embedding_location = resolve_embedding_location(location)
         self.genai_client, use_vertexai, effective_project, effective_location = create_genai_client(
             api_key=api_key,
             project_id=project_id,
